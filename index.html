@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>ELDEN RING — Cave of Knowledge (Browser Tribute)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css"/>
+<script type="importmap">{ "imports": { "three": "./lib/three.module.js" } }</script>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<!-- runtime error overlay (debug) -->
+<div id="errlog"></div>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div id="status">
+    <div class="bar hp"><div class="chip"></div><div class="fill"></div></div>
+    <div class="bar st"><div class="fill"></div></div>
+    <div id="flasks"></div>
+  </div>
+  <div id="runes"><span class="rune-glyph">&#5794;</span><span id="rune-count">0</span></div>
+  <div id="bossbar" class="hidden">
+    <div class="boss-name">Soldier of Godrick</div>
+    <div class="bar boss"><div class="chip"></div><div class="fill"></div></div>
+  </div>
+  <div id="prompt" class="hidden"></div>
+  <div id="enemy-bars"></div>
+  <div id="lockdot" class="hidden"></div>
+</div>
+
+<div id="center-text" class="hidden"></div>
+
+<div id="tutorial" class="hidden">
+  <div class="tut-inner">
+    <div class="tut-title">MESSAGE</div>
+    <p id="tutorial-text"></p>
+    <div class="tut-close">E — close</div>
+  </div>
+</div>
+
+<div id="vignette"></div>
+<div id="fader"></div>
+
+<!-- Title screen -->
+<div id="title-screen">
+  <div class="title-inner">
+    <div class="game-title">ELDEN RING</div>
+    <div class="game-subtitle">Cave of Knowledge &mdash; a browser tribute</div>
+    <div class="class-card">
+      <div class="class-name">VAGABOND</div>
+      <div class="class-desc">A knight exiled from their homeland to wander.<br/>A solid, armor-clad origin.</div>
+      <div class="class-gear">Longsword &nbsp;&middot;&nbsp; Heater Shield &nbsp;&middot;&nbsp; Flask of Crimson Tears &times;3</div>
+    </div>
+    <div class="controls-grid">
+      <span>W A S D</span><span>Move</span>
+      <span>Mouse</span><span>Camera</span>
+      <span>Shift (hold)</span><span>Sprint</span>
+      <span>Space</span><span>Dodge roll</span>
+      <span>Left click</span><span>Attack</span>
+      <span>Right click (hold)</span><span>Guard</span>
+      <span>Q</span><span>Lock on</span>
+      <span>F</span><span>Flask of Crimson Tears</span>
+      <span>E</span><span>Interact</span>
+    </div>
+    <button id="start-btn">TOUCH GRACE — BEGIN</button>
+    <div class="title-footer">A fan-made, non-commercial homage. Foul Tarnished, prove thyself.</div>
+  </div>
+</div>
+
+<!-- Pause -->
+<div id="paused" class="hidden">
+  <div class="pause-inner">
+    <div class="pause-title">PAUSED</div>
+    <div class="pause-hint">Click to resume</div>
+  </div>
+</div>
+
+<!-- End screen -->
+<div id="end-screen" class="hidden">
+  <div class="end-inner">
+    <div class="end-title">LIMGRAVE AWAITS</div>
+    <div class="end-quote">&ldquo;Arise now, ye Tarnished. Ye dead, who yet live.&rdquo;</div>
+    <div id="end-stats"></div>
+    <button id="again-btn">BEGIN ANEW</button>
+  </div>
+</div>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
