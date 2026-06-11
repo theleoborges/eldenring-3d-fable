@@ -37,10 +37,11 @@ func _init() -> void:
 	# torchlight that follows the player so the cave is always readable
 	lamp = OmniLight3D.new()
 	lamp.light_color = U.hexc(0xffc78a)
-	lamp.light_energy = 1.3
+	lamp.light_energy = 3.2
 	lamp.omni_range = 12.0
 	lamp.omni_attenuation = 1.6
-	lamp.light_volumetric_fog_energy = 0.3
+	lamp.light_volumetric_fog_energy = 0.12
+	lamp.light_bake_mode = Light3D.BAKE_DISABLED  # don't churn the GI as it moves
 	lamp.position.y = 2.2
 	add_child(lamp)
 
@@ -81,6 +82,7 @@ func take_damage(dmg: float, from_pos: Vector3, ctx: Dictionary, opts := {}) -> 
 		var cost: float = dmg * 1.35 * (2.2 if opts.get("guard_crush", false) else 1.0)
 		sfx.play("hit_block")
 		game.shake(0.12)
+		game.vfx.spawn("sparks", position + Vector3(sin(yaw) * 0.45, 1.15, cos(yaw) * 0.45))
 		if stamina <= cost:
 			stamina = 0
 			stamina_delay = 1.2
@@ -100,6 +102,7 @@ func take_damage(dmg: float, from_pos: Vector3, ctx: Dictionary, opts := {}) -> 
 	sfx.play("player_hurt")
 	ui.damage_flash()
 	game.shake(0.25)
+	game.vfx.spawn("blood", position + Vector3(0, 1.15, 0))
 	if hp <= 0:
 		hp = 0
 		die(ctx)
@@ -154,6 +157,7 @@ func update_char(dt: float, ctx: Dictionary) -> void:
 
 	if state == "dead":
 		pose_and_sync(dt, 0.0)
+		trail.update(dt)
 		return
 
 	# camera-relative input direction
@@ -198,6 +202,7 @@ func update_char(dt: float, ctx: Dictionary) -> void:
 				spend_stamina(22)
 				blocking = false
 				sfx.play("roll")
+				game.vfx.spawn("dust", position + Vector3(0, 0.15, 0))
 			elif inp.pressed("attack") and stamina > 0:
 				start_attack("light1", 0.62)
 				blocking = false
@@ -284,6 +289,12 @@ func update_char(dt: float, ctx: Dictionary) -> void:
 		position.y += (float(floor_y) - position.y) * minf(1.0, dt * 14)
 
 	pose_and_sync(dt, 1.0 if moving else 0.0)
+
+	if state == "attack":
+		var tk := state_t / attack_dur
+		if tk > 0.12 and tk < 0.65:
+			trail.sample(rig.weapon.global_position, rig.weapon_tip.global_position)
+	trail.update(dt)
 
 
 func pose_and_sync(dt: float, moving_amp: float) -> void:

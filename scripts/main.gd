@@ -21,9 +21,29 @@ const MESSAGES := [
 	{ x = -0.6, z = -69.5, text = "Ahead waits a fearsome foe, a soldier in Godrick’s service. Traverse the white mist when thou art ready. Shouldst thou fall, thy runes will await thee where thou fell." },
 ]
 
+const POST_SHADER := "
+shader_type canvas_item;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
+uniform float grain : hint_range(0.0, 0.2) = 0.045;
+uniform float vignette : hint_range(0.0, 1.0) = 0.30;
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+void fragment() {
+	vec3 c = texture(screen_tex, SCREEN_UV).rgb;
+	c += (hash12(SCREEN_UV * 1387.0 + vec2(TIME * 127.0, TIME * 311.0)) - 0.5) * grain;
+	vec2 d = SCREEN_UV - vec2(0.5);
+	c *= 1.0 - vignette * smoothstep(0.45, 0.95, length(d) * 1.35);
+	COLOR = vec4(c, 1.0);
+}
+"
+
 var world: CaveWorld
 var player: PlayerCharacter
 var boss: EnemyCharacter
+var vfx: Vfx
 var mobs: Array = []
 var uid := 1
 var ui: GameUI
@@ -79,6 +99,8 @@ func _ready() -> void:
 	add_child(sfx)
 	world = CaveWorld.new()
 	add_child(world)
+	vfx = Vfx.new()
+	add_child(vfx)
 	player = PlayerCharacter.new()
 	add_child(player)
 
@@ -95,6 +117,7 @@ func _ready() -> void:
 	add_child(cam)
 	cam.current = true
 
+	_build_postfx()
 	ui = GameUI.new()
 	add_child(ui)
 	ui.start_pressed.connect(start)
@@ -108,6 +131,22 @@ func _ready() -> void:
 
 	if test_mode:
 		_run_tests()
+
+
+## film grain + vignette, drawn under the HUD (layer 4 vs the UI's 5)
+func _build_postfx() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 4
+	var rect := ColorRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sh := Shader.new()
+	sh.code = POST_SHADER
+	var sm := ShaderMaterial.new()
+	sm.shader = sh
+	rect.material = sm
+	layer.add_child(rect)
+	add_child(layer)
 
 
 func _parse_args() -> void:
@@ -655,7 +694,7 @@ func tick(dt: float) -> void:
 	if state == "playing":
 		play_t += dt
 
-	world.update(dt, t)
+	world.update(dt, t, player.position)
 
 	if state != "title":
 		var playing := state == "playing" and not paused

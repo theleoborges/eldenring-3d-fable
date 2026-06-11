@@ -18,6 +18,9 @@ var _door_t := 0.0
 var zones: Array = []
 var lift_zone: Dictionary
 
+var clouds: Array = []
+var _shadow_timer := 0.0
+
 var fog_gate: MeshInstance3D
 var fog_glow: MeshInstance3D
 var _fog_gate_mat: StandardMaterial3D
@@ -172,6 +175,19 @@ func _build() -> void:
 	_build_upper_hall()
 	_build_vista()
 	_build_dust()
+	# moving geometry must not be baked into the SDFGI field
+	for moving in [portcullis, lift, door_l, door_r]:
+		_set_dynamic_gi(moving)
+
+
+static func _set_dynamic_gi(root: Node) -> void:
+	var stack: Array = [root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if n is MeshInstance3D:
+			n.gi_mode = GeometryInstance3D.GI_MODE_DYNAMIC
 
 
 ## The big visual upgrade: tonemapping, bloom, SSAO, SSR and volumetric fog.
@@ -181,9 +197,18 @@ func _build_environment() -> void:
 	env.background_color = U.hexc(0x05060a)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = U.hexc(0x5a637e)
-	env.ambient_light_energy = 1.0
+	# with SDFGI bounce carrying the fill light, flat ambient can drop
+	env.ambient_light_energy = 0.8
+	env.sdfgi_enabled = true
+	env.sdfgi_read_sky_light = false
+	env.sdfgi_bounce_feedback = 0.5
+	env.sdfgi_energy = 2.2
+	env.sdfgi_cascades = 4
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 1.15
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.05
+	env.adjustment_saturation = 1.12
 	env.glow_enabled = true
 	env.glow_intensity = 0.9
 	env.glow_bloom = 0.08
@@ -253,18 +278,19 @@ func _torch(x: float, y: float, z: float, intensity := 15.0) -> void:
 	glow.position.y = 0.25
 	g.add_child(glow)
 
+	var energy := intensity * 0.34
 	var light := OmniLight3D.new()
 	light.light_color = U.hexc(0xff9540)
-	light.light_energy = intensity * 0.25
+	light.light_energy = energy
 	light.omni_range = 16.0
 	light.omni_attenuation = 1.5
-	light.shadow_enabled = true
+	light.shadow_enabled = false  # the shadow budget enables the nearest few
 	light.position.y = 0.35
 	g.add_child(light)
 
 	g.position = Vector3(x, y, z)
 	add_child(g)
-	torches.append({ light = light, glow = glow, base = intensity * 0.22, seed = TAU * U.hash2(x, z) })
+	torches.append({ light = light, glow = glow, base = energy, seed = TAU * U.hash2(x, z) })
 
 
 func _build_cave_shell() -> void:
@@ -306,29 +332,64 @@ func _build_cave_shell() -> void:
 			if nb:
 				wall_cells.append(Vector2(x0 + i + 0.5, z0 + j + 0.5))
 
-	var rock_mesh := BoxMesh.new()
-	rock_mesh.size = Vector3.ONE
+	# noise-displaced rock pillars instead of boxes; 3 mesh variants shared
+	# across MultiMeshes keep this at 3 draw calls
 	var rock_mat := _std(0x595048, 1.0, 0.0)
 	rock_mat.vertex_color_use_as_albedo = true
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_colors = true
-	mm.mesh = rock_mesh
-	mm.instance_count = wall_cells.size()
-	for k in wall_cells.size():
-		var x: float = wall_cells[k].x
-		var z: float = wall_cells[k].y
-		var h := 6.4 + U.hash2(x * 3, z * 7) * 1.6
-		var r := U.hash2(x * 13, z * 5)
-		var basis := Basis.from_euler(Vector3(0, r * 0.5 - 0.25, 0)) * Basis.from_scale(Vector3(1.35 + r * 0.3, h, 1.35 + U.hash2(x, z * 3) * 0.3))
-		var origin := Vector3(x + (r - 0.5) * 0.3, h / 2 - 0.4, z + (U.hash2(x * 7, z) - 0.5) * 0.3)
-		mm.set_instance_transform(k, Transform3D(basis, origin))
-		var tint := 0.75 + U.hash2(x * 31, z * 17) * 0.45
-		mm.set_instance_color(k, Color(0.36 * tint, 0.32 * tint, 0.285 * tint))
-	var walls := MultiMeshInstance3D.new()
-	walls.multimesh = mm
-	walls.material_override = rock_mat
-	add_child(walls)
+	var variant_cells: Array = [[], [], []]
+	for cell in wall_cells:
+		variant_cells[int(U.hash2(cell.x * 5, cell.y * 11) * 3.0) % 3].append(cell)
+	for v in 3:
+		var cells: Array = variant_cells[v]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = _rock_pillar_mesh(v * 17.3 + 3.1)
+		mm.instance_count = cells.size()
+		for k in cells.size():
+			var x: float = cells[k].x
+			var z: float = cells[k].y
+			var h := 6.4 + U.hash2(x * 3, z * 7) * 1.6
+			var r := U.hash2(x * 13, z * 5)
+			var basis := Basis.from_euler(Vector3(0, r * TAU, 0)) * Basis.from_scale(Vector3(1.5 + r * 0.4, h, 1.5 + U.hash2(x, z * 3) * 0.4))
+			var origin := Vector3(x + (r - 0.5) * 0.3, h / 2 - 0.4, z + (U.hash2(x * 7, z) - 0.5) * 0.3)
+			mm.set_instance_transform(k, Transform3D(basis, origin))
+			var tint := 0.75 + U.hash2(x * 31, z * 17) * 0.45
+			mm.set_instance_color(k, Color(0.36 * tint, 0.32 * tint, 0.285 * tint))
+		var walls := MultiMeshInstance3D.new()
+		walls.multimesh = mm
+		walls.material_override = rock_mat
+		add_child(walls)
+
+	# stalactites hanging over the walkable space
+	var stal_mesh := _stalactite_mesh()
+	var stal_xf: Array = []
+	for j in d:
+		for i in w:
+			if walk[j * w + i] == 0:
+				continue
+			var sx := x0 + i + 0.5
+			var sz := z0 + j + 0.5
+			if U.hash2(sx * 3.7, sz * 9.1) > 0.94:
+				var sc := 0.6 + U.hash2(sx, sz * 5) * 0.9
+				stal_xf.append(Transform3D(
+					Basis.from_euler(Vector3((U.hash2(sx, sz) - 0.5) * 0.12, U.hash2(sz, sx) * TAU, (U.hash2(sx * 7, sz) - 0.5) * 0.12)) * Basis.from_scale(Vector3(sc * 0.8, sc, sc * 0.8)),
+					Vector3(sx + U.hash2(sx * 2, sz) - 0.5, 6.15, sz + U.hash2(sx, sz * 2) - 0.5)))
+	# a few large ones over the boss arena
+	for big in [[-4.5, -90.0, 2.6], [5.0, -101.0, 3.2], [-7.0, -99.0, 2.2]]:
+		stal_xf.append(Transform3D(
+			Basis.from_scale(Vector3(big[2] * 0.55, big[2], big[2] * 0.55)),
+			Vector3(big[0], 6.15, big[1])))
+	var smm := MultiMesh.new()
+	smm.transform_format = MultiMesh.TRANSFORM_3D
+	smm.mesh = stal_mesh
+	smm.instance_count = stal_xf.size()
+	for k in stal_xf.size():
+		smm.set_instance_transform(k, stal_xf[k])
+	var stals := MultiMeshInstance3D.new()
+	stals.multimesh = smm
+	stals.material_override = _std(0x534b44, 1.0, 0.0)
+	add_child(stals)
 
 	# floor — procedural noise albedo + normal map (upgrade over the canvas speckle)
 	var fnoise := FastNoiseLite.new()
@@ -401,6 +462,78 @@ func _build_cave_shell() -> void:
 	add_child(spot)
 
 
+## organic rock column: a cylinder grid displaced by FBM, smooth normals.
+## Spans y [-0.5, 0.5] so the old box transforms (scale.y = height) still work.
+static func _rock_pillar_mesh(seed_: float) -> ArrayMesh:
+	var segs := 10
+	var rows := 6
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for j in rows + 1:
+		var y := -0.5 + float(j) / rows
+		for i in segs:
+			var a := TAU * i / segs
+			var r := 0.5 + (U.fbm(cos(a) * 1.7 + seed_, y * 2.1 + sin(a) * 1.7 + seed_ * 0.7) - 0.5) * 0.36
+			st.add_vertex(Vector3(cos(a) * r, y, sin(a) * r))
+	# top dome center
+	st.add_vertex(Vector3(0, 0.56, 0))
+	var top := (rows + 1) * segs
+	for j in rows:
+		for i in segs:
+			var a0 := j * segs + i
+			var a1 := j * segs + (i + 1) % segs
+			var b0 := (j + 1) * segs + i
+			var b1 := (j + 1) * segs + (i + 1) % segs
+			st.add_index(a0)
+			st.add_index(b0)
+			st.add_index(a1)
+			st.add_index(a1)
+			st.add_index(b0)
+			st.add_index(b1)
+	for i in segs:
+		st.add_index(rows * segs + i)
+		st.add_index(top)
+		st.add_index(rows * segs + (i + 1) % segs)
+	st.generate_normals()
+	return st.commit()
+
+
+## hanging spike, tip down; origin at the ceiling attachment point
+static func _stalactite_mesh() -> ArrayMesh:
+	var segs := 7
+	var rows := 4
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for j in rows + 1:
+		var k := float(j) / rows           # 0 at ceiling, 1 near tip
+		var y := -1.5 * k
+		var base_r := 0.22 * (1.0 - k * 0.92)
+		for i in segs:
+			var a := TAU * i / segs
+			var r := base_r * (1.0 + (U.hash2(i * 3.1, j * 7.7) - 0.5) * 0.5)
+			st.add_vertex(Vector3(cos(a) * r, y, sin(a) * r))
+	st.add_vertex(Vector3(0, -1.62, 0))   # tip
+	var tip := (rows + 1) * segs
+	for j in rows:
+		for i in segs:
+			var a0 := j * segs + i
+			var a1 := j * segs + (i + 1) % segs
+			var b0 := (j + 1) * segs + i
+			var b1 := (j + 1) * segs + (i + 1) % segs
+			st.add_index(a0)
+			st.add_index(b0)
+			st.add_index(a1)
+			st.add_index(a1)
+			st.add_index(b0)
+			st.add_index(b1)
+	for i in segs:
+		st.add_index(rows * segs + i)
+		st.add_index(tip)
+		st.add_index(rows * segs + (i + 1) % segs)
+	st.generate_normals()
+	return st.commit()
+
+
 func _build_dressing() -> void:
 	var stone_mat := _std(0x4e4a44)
 	var old_wood := _std(0x33271a)
@@ -455,6 +588,45 @@ func _build_dressing() -> void:
 	water_mat.roughness = 0.12
 	water_mat.metallic = 0.7
 	_mesh_at(water_mesh, water_mat, Vector3(0, 0.03, -96))
+
+	# puddles along the path — SSR catches the torch light
+	var puddle_mat := StandardMaterial3D.new()
+	puddle_mat.albedo_color = U.hexc(0x0c1014)
+	puddle_mat.roughness = 0.07
+	puddle_mat.metallic = 0.5
+	for pd in [[1.2, -10.0, 1.1], [-1.5, -27.0, 1.4], [2.2, -44.0, 0.9], [-3.0, -57.0, 1.5], [0.8, -70.0, 1.0]]:
+		var pud := CylinderMesh.new()
+		pud.top_radius = pd[2]
+		pud.bottom_radius = pd[2]
+		pud.height = 0.012
+		pud.radial_segments = 14
+		var pn := _mesh_at(pud, puddle_mat, Vector3(pd[0], 0.016, pd[1]))
+		pn.scale = Vector3(1, 1, 0.55 + U.hash2(pd[0], pd[1]) * 0.4)
+		pn.rotation.y = U.hash2(pd[1], pd[0]) * TAU
+
+	# water dripping from the ceiling (matches the ambient drip sounds)
+	for dp in [[1.0, -12.0], [-4.0, -30.0], [1.5, -48.0], [-5.0, -61.0]]:
+		var drip := GPUParticles3D.new()
+		drip.amount = 3
+		drip.lifetime = 1.05
+		drip.randomness = 0.9
+		var dpm := ParticleProcessMaterial.new()
+		dpm.direction = Vector3.DOWN
+		dpm.spread = 0.0
+		dpm.initial_velocity_min = 0.2
+		dpm.initial_velocity_max = 0.4
+		dpm.gravity = Vector3(0, -9.8, 0)
+		dpm.color = Color(0.7, 0.8, 0.95, 0.6)
+		drip.process_material = dpm
+		var dq := QuadMesh.new()
+		dq.size = Vector2(0.035, 0.035)
+		var dm := U.glow_mat(U.radial_tex(Color(1, 1, 1, 1), Color(1, 1, 1, 0)))
+		dm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		dm.vertex_color_use_as_albedo = true
+		dq.material = dm
+		drip.draw_pass_1 = dq
+		drip.position = Vector3(dp[0], 5.7, dp[1])
+		add_child(drip)
 
 	# broken pillars ringing the arena
 	for i in 7:
@@ -681,7 +853,7 @@ func _build_upper_hall() -> void:
 	sun.shadow_enabled = true
 	sun.shadow_bias = 0.15
 	sun.shadow_normal_bias = 3.0
-	sun.light_volumetric_fog_energy = 0.0
+	sun.light_volumetric_fog_energy = 0.02  # faint warm haze on the platform
 	sun.position = Vector3(12, 48, -112)
 	add_child(sun)
 	sun.look_at(Vector3(0, 14, -140), Vector3.UP)
@@ -818,11 +990,47 @@ func _build_vista() -> void:
 	_build_erdtree()
 	_build_castle()
 
-	# a few clouds
+	# a few clouds, slowly drifting
 	for cl in [[-350.0, 260.0, -900.0, 420.0], [240.0, 300.0, -1000.0, 520.0], [-40.0, 230.0, -820.0, 300.0], [500.0, 260.0, -880.0, 380.0]]:
 		var c := U.glow_quad(Color8(255, 248, 235, 140), Color8(255, 248, 235, 0), Vector2(cl[3], cl[3] * 0.32), false)
 		c.position = Vector3(cl[0], cl[1], cl[2])
 		add_child(c)
+		clouds.append({ node = c, speed = 1.2 + U.hash2(cl[0], cl[2]) * 2.2 })
+
+	# golden leaves drifting across the vista platform
+	var leaves := GPUParticles3D.new()
+	leaves.amount = 70
+	leaves.lifetime = 7.0
+	leaves.preprocess = 7.0
+	var lpm := ParticleProcessMaterial.new()
+	lpm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	lpm.emission_box_extents = Vector3(13, 4, 9)
+	lpm.direction = Vector3(-1, -0.15, 0)
+	lpm.spread = 18.0
+	lpm.initial_velocity_min = 0.7
+	lpm.initial_velocity_max = 1.8
+	lpm.gravity = Vector3(0, -0.3, 0)
+	lpm.turbulence_enabled = true
+	lpm.turbulence_noise_strength = 0.7
+	lpm.turbulence_noise_scale = 2.5
+	lpm.scale_min = 0.6
+	lpm.scale_max = 1.2
+	var lramp := Gradient.new()
+	lramp.offsets = PackedFloat32Array([0.0, 0.8, 1.0])
+	lramp.colors = PackedColorArray([Color(1.0, 0.82, 0.38, 0.9), Color(0.95, 0.7, 0.25, 0.8), Color(0.8, 0.55, 0.15, 0.0)])
+	var lramp_tex := GradientTexture1D.new()
+	lramp_tex.gradient = lramp
+	lpm.color_ramp = lramp_tex
+	leaves.process_material = lpm
+	var lq := QuadMesh.new()
+	lq.size = Vector2(0.08, 0.08)
+	var lm := U.glow_mat(U.radial_tex(Color(1, 1, 1, 1), Color(1, 1, 1, 0)))
+	lm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	lm.vertex_color_use_as_albedo = true
+	lq.material = lm
+	leaves.draw_pass_1 = lq
+	leaves.position = Vector3(0, 17.5, -139)
+	add_child(leaves)
 
 
 const STORM_X := -230.0
@@ -975,8 +1183,30 @@ func open_doors() -> void:
 	door_state = "opening"
 
 
-func update(dt: float, t_: float) -> void:
+## performance: only the handful of torches nearest the player cast shadows
+func _update_torch_shadows(p: Vector3) -> void:
+	var ds: Array = []
+	for i in torches.size():
+		ds.append({ i = i, d = torches[i].light.global_position.distance_squared_to(p) })
+	ds.sort_custom(func(a, b): return a.d < b.d)
+	for k in ds.size():
+		var want: bool = k < 6 and ds[k].d < 900.0
+		var light: OmniLight3D = torches[ds[k].i].light
+		if light.shadow_enabled != want:
+			light.shadow_enabled = want
+
+
+func update(dt: float, t_: float, player_pos := Vector3.ZERO) -> void:
 	t = t_
+	_shadow_timer -= dt
+	if _shadow_timer <= 0.0:
+		_shadow_timer = 0.4
+		_update_torch_shadows(player_pos)
+	# cloud drift
+	for cl in clouds:
+		cl.node.position.x += cl.speed * dt
+		if cl.node.position.x > 850.0:
+			cl.node.position.x = -850.0
 	# torch flicker
 	for to in torches:
 		var f: float = sin(t * 11 + to.seed) * 0.5 + sin(t * 23 + to.seed * 2) * 0.3

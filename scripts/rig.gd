@@ -18,6 +18,25 @@ var shield: Node3D
 var cape: MeshInstance3D
 var mats := {}
 var flashables: Array = []
+var all_mats: Array = []
+
+const CAPE_SHADER := "
+shader_type spatial;
+render_mode cull_disabled;
+uniform vec4 albedo : source_color = vec4(0.3, 0.18, 0.15, 1.0);
+uniform float phase = 0.0;
+uniform float fade = 1.0;
+void vertex() {
+	float anchor = clamp(0.39 - VERTEX.y, 0.0, 0.8);
+	VERTEX.z -= sin(TIME * 2.6 + phase + VERTEX.y * 5.0 + VERTEX.x * 3.0) * 0.055 * anchor;
+	VERTEX.x += sin(TIME * 1.9 + phase + VERTEX.y * 4.0) * 0.022 * anchor;
+}
+void fragment() {
+	ALBEDO = albedo.rgb;
+	ROUGHNESS = 1.0;
+	ALPHA = fade;
+}
+"
 
 
 static func std(color: Color, rough := 0.85, metal := 0.08) -> StandardMaterial3D:
@@ -53,6 +72,13 @@ static func cyl(rt: float, rb: float, h: float, seg := 8) -> CylinderMesh:
 	return c
 
 
+static func cap(r: float, h: float) -> CapsuleMesh:
+	var c := CapsuleMesh.new()
+	c.radius = r
+	c.height = maxf(h, r * 2.0)
+	return c
+
+
 static func sph(r: float, seg := 10, rings := 8) -> SphereMesh:
 	var s := SphereMesh.new()
 	s.radius = r
@@ -79,10 +105,13 @@ static func make(o: Dictionary, root: Node3D) -> Rig:
 	r.spin = Node3D.new()
 	root.add_child(r.spin)
 
-	r.torso = mi(box(0.52, 0.6, 0.3), r.mats.armor)
+	# rounded breastplate + skirt (capsules read far less "programmer art" than boxes)
+	r.torso = mi(cap(0.3, 0.85), r.mats.armor)
+	r.torso.scale = Vector3(0.95, 0.8, 0.56)
 	r.torso.position.y = 1.22
 	r.spin.add_child(r.torso)
-	r.pelvis = mi(box(0.44, 0.26, 0.28), r.mats.cloth)
+	r.pelvis = mi(cap(0.24, 0.5), r.mats.cloth)
+	r.pelvis.scale = Vector3(0.95, 0.62, 0.62)
 	r.pelvis.position.y = 0.85
 	r.spin.add_child(r.pelvis)
 
@@ -132,12 +161,19 @@ static func make(o: Dictionary, root: Node3D) -> Rig:
 	r.leg_l = _make_leg(r, -1.0)
 	r.leg_r = _make_leg(r, 1.0)
 
-	# cape
+	# cape — subdivided plane with a vertex-shader wave, anchored at the top
 	if o.has("cape"):
-		var cape_mat := std(U.hexc(o.cape), 1.0, 0.0)
-		cape_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		var q := QuadMesh.new()
+		var cape_mat := ShaderMaterial.new()
+		var sh := Shader.new()
+		sh.code = CAPE_SHADER
+		cape_mat.shader = sh
+		cape_mat.set_shader_parameter("albedo", U.hexc(o.cape))
+		cape_mat.set_shader_parameter("phase", randf() * TAU)
+		var q := PlaneMesh.new()
+		q.orientation = PlaneMesh.FACE_Z
 		q.size = Vector2(0.52, 0.78)
+		q.subdivide_width = 4
+		q.subdivide_depth = 8
 		r.cape = mi(q, cape_mat)
 		r.cape.position = Vector3(0, 1.12, -0.19)
 		r.cape.rotation.x = 0.12
@@ -202,15 +238,32 @@ static func make(o: Dictionary, root: Node3D) -> Rig:
 	if s != 1.0:
 		r.spin.scale = Vector3.ONE * s
 
+	# collect every material (for the death dissolve) and mark meshes as
+	# dynamic for SDFGI — characters move, so they must not voxelize
+	var stack: Array = [r.spin]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if n is MeshInstance3D:
+			n.gi_mode = GeometryInstance3D.GI_MODE_DYNAMIC
+			var m: Material = n.material_override
+			if m != null and not r.all_mats.has(m):
+				r.all_mats.append(m)
+
 	return r
 
 
 static func _make_arm(r: Rig, side: float) -> Node3D:
 	var g := Node3D.new()
 	g.position = Vector3(side * 0.345, 1.45, 0)
-	var arm := mi(box(0.15, 0.6, 0.15), r.mats.armor if side > 0 else r.mats.cloth)
+	var arm := mi(cap(0.085, 0.62), r.mats.armor if side > 0 else r.mats.cloth)
 	arm.position.y = -0.3
 	g.add_child(arm)
+	var pauldron := mi(sph(0.135, 10, 8), r.mats.armor)
+	pauldron.scale = Vector3(1.0, 0.78, 1.0)
+	pauldron.position = Vector3(side * 0.01, 0.03, 0)
+	g.add_child(pauldron)
 	var hand := mi(sph(0.07, 6, 6), r.mats.skin)
 	hand.position.y = -0.62
 	g.add_child(hand)
@@ -221,7 +274,7 @@ static func _make_arm(r: Rig, side: float) -> Node3D:
 static func _make_leg(r: Rig, side: float) -> Node3D:
 	var g := Node3D.new()
 	g.position = Vector3(side * 0.15, 0.86, 0)
-	var leg := mi(box(0.18, 0.82, 0.2), r.mats.cloth)
+	var leg := mi(cap(0.098, 0.84), r.mats.cloth)
 	leg.position.y = -0.41
 	g.add_child(leg)
 	var boot := mi(box(0.2, 0.12, 0.3), r.mats.dark)

@@ -60,6 +60,7 @@ var death_t := 0.0
 var phase := 1
 var leap_from := Vector3.ZERO
 var leap_to := Vector3.ZERO
+var _ashed := false
 
 
 func setup(type_: String, x: float, z: float, yaw0 := 0.0, dormant := false) -> void:
@@ -78,6 +79,11 @@ func setup(type_: String, x: float, z: float, yaw0 := 0.0, dormant := false) -> 
 
 	state = "dormant" if dormant else ("waiting" if is_boss else "idle")
 	strafe_dir = 1.0 if U.fract_hash(x * 7 + z) > 0.5 else -1.0
+	match type_:
+		"boss":
+			trail.color = Color(0.95, 0.85, 0.5)
+		"undead":
+			trail.color = Color(0.65, 0.5, 0.32)
 
 
 func take_damage(dmg: float, ctx: Dictionary) -> void:
@@ -88,10 +94,12 @@ func take_damage(dmg: float, ctx: Dictionary) -> void:
 	if guarding and U.fract_hash(state_t * 100) < 0.85:
 		sfx.play("hit_block")
 		hp -= dmg * 0.2
+		game.vfx.spawn("sparks", position + Vector3(sin(yaw) * 0.4, 1.1 * cfg.scale, cos(yaw) * 0.4))
 	else:
 		sfx.play("hit_flesh")
 		hp -= dmg
 		flash()
+		game.vfx.spawn("blood", position + Vector3(0, 1.1 * cfg.scale, 0))
 		var stagger_chance: float = cfg.stagger_chance * (0.55 if state == "attack" else 1.0)
 		if not is_boss and randf() < stagger_chance:
 			state = "stagger"
@@ -121,6 +129,7 @@ func die(ctx: Dictionary) -> void:
 	state_t = 0
 	guarding = false
 	ctx.sfx.play("enemy_die")
+	ctx.game.vfx.blood_decal(position)
 	ctx.game.on_enemy_death(self)
 
 
@@ -147,7 +156,17 @@ func update_char(dt: float, ctx: Dictionary) -> void:
 
 	if not alive:
 		death_t += dt
+		# dissolve into golden ash after the body settles
+		if not _ashed and death_t > 0.9:
+			_ashed = true
+			ctx.game.vfx.spawn("ash", position + Vector3(0, 0.7 * cfg.scale, 0))
+		var fade := clampf((death_t - 0.9) / 1.1, 0.0, 1.0)
+		if fade > 0.0:
+			apply_fade(1.0 - fade)
+			if fade >= 1.0 and visible:
+				visible = false
 		pose(dt, 0.0)
+		trail.update(dt)
 		return
 
 	var dist := U.dist_xz(position, player.position)
@@ -261,6 +280,7 @@ func update_char(dt: float, ctx: Dictionary) -> void:
 					if atk.has("leap"):
 						sfx.play("thud")
 						ctx.game.shake(0.3)
+						ctx.game.vfx.spawn("dust", position + Vector3(0, 0.15, 0))
 					if not player.alive or not same_floor:
 						continue
 					var d := U.dist_xz(position, player.position)
@@ -284,6 +304,13 @@ func update_char(dt: float, ctx: Dictionary) -> void:
 				cool = maxf(cool, 0.35)
 
 	pose(dt, moving_amp)
+
+	if state == "attack" and attack != null:
+		var h0: float = attack.hits[0].t
+		var h1: float = attack.hits[attack.hits.size() - 1].t
+		if state_t > h0 - 0.35 and state_t < h1 + 0.15:
+			trail.sample(rig.weapon.global_position, rig.weapon_tip.global_position)
+	trail.update(dt)
 
 
 func pose(dt: float, moving_amp: float) -> void:
